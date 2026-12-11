@@ -43,7 +43,8 @@ In a **top-3-of-thousands** prize structure, maximizing median return slightly a
    - Once a fill is confirmed, the bot holds for the remainder of the window and never buys again.
    - If the `RAY` line is later than `900000` ms (meaning the order was rejected), the bot retries the 100% buy on that line.
 5. **Eligibility Fallback**:
-   - If `RAY` candles never appear or the buy has still not filled after **270 total candle lines** across assets (out of up to $288 \times 3 = 864$ lines), the bot buys 100% on the next line of any available asset—retrying with the same fill-tracking check if rejected—to guarantee at least one filled trade for prize eligibility.
+   - Track the last 32 closes (33 consecutive closes) per asset. If `RAY` candles never appear or the buy has still not filled after **270 total candle lines** across assets (out of up to $288 \times 3 = 864$ lines), on each incoming line the bot computes each asset's return over its last 32 closes using exact integer cross-multiplication (skipping assets with fewer than 33 closes; if none qualify, it buys the current line's asset immediately).
+   - It buys 100% only when the current line's asset has the strongest recent trend—or, if the strongest asset's line does not arrive within the next 3 lines, buys the current line's asset anyway so prize eligibility is not risked—retrying with the same fill-tracking check if rejected.
 
 ## Practice-Window Benchmark
 

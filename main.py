@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+from collections import defaultdict, deque
 import json
 import sys
 
 STEP_MS = 900_000
 MAX_RAY_WAIT_STEPS = 32
 FALLBACK_LINE_THRESHOLD = 270
+FALLBACK_LOOKBACK_CLOSES = 33
+MAX_FALLBACK_WAIT_LINES = 3
 MAX_PRICE_DIGITS = 20
 
 ASSET_ORDER = {"ETH": 0, "SOL": 1, "RAY": 2}
@@ -81,6 +84,10 @@ class ConfirmedHighBetaBot:
         self.ray_triggered = False
         self.pending_asset: str | None = None
         self.pending_t: int | None = None
+        self.fallback_waits = 0
+        self.closes: dict[str, deque[int]] = defaultdict(
+            lambda: deque(maxlen=FALLBACK_LOOKBACK_CLOSES)
+        )
 
     def step(self, raw_line: str) -> str:
         """Process one input line and return exactly one JSON decision string."""
@@ -89,12 +96,43 @@ class ConfirmedHighBetaBot:
             return HOLD_JSON
 
         asset, t, open_p, close_p = parsed
+        self.closes[asset].append(close_p)
         decision = self._decide(asset, t, open_p, close_p)
 
         self.lines_seen += 1
         if asset == "RAY":
             self.ray_steps += 1
         return decision
+
+    def _should_buy_fallback(self, asset: str) -> bool:
+        """Return True if fallback should buy on the current asset line."""
+        best_first: int | None = None
+        best_last: int | None = None
+        cur_pair: tuple[int, int] | None = None
+
+        for cand_asset, closes in self.closes.items():
+            if len(closes) < FALLBACK_LOOKBACK_CLOSES:
+                continue
+            first_close = closes[0]
+            last_close = closes[-1]
+            if first_close <= 0:
+                continue
+            if cand_asset == asset:
+                cur_pair = (first_close, last_close)
+            if best_first is None or best_last is None:
+                best_first = first_close
+                best_last = last_close
+            elif last_close * best_first > best_last * first_close:
+                best_first = first_close
+                best_last = last_close
+
+        if best_first is None or best_last is None:
+            return True
+
+        if cur_pair is not None and cur_pair[1] * best_first >= best_last * cur_pair[0]:
+            return True
+
+        return self.fallback_waits >= MAX_FALLBACK_WAIT_LINES
 
     def _decide(self, asset: str, t: int, open_p: int, close_p: int) -> str:
         if self.filled:
@@ -117,16 +155,20 @@ class ConfirmedHighBetaBot:
             if was_ray and asset != "RAY" and self.lines_seen < FALLBACK_LINE_THRESHOLD:
                 return HOLD_JSON
 
+        if self.lines_seen >= FALLBACK_LINE_THRESHOLD:
+            if self._should_buy_fallback(asset):
+                self.fallback_waits = 0
+                self.pending_asset = asset
+                self.pending_t = t
+                return BUY_JSON
+            self.fallback_waits += 1
+            return HOLD_JSON
+
         if asset == "RAY" and (
             self.ray_triggered or close_p > open_p or self.ray_steps >= MAX_RAY_WAIT_STEPS
         ):
             self.ray_triggered = True
             self.pending_asset = "RAY"
-            self.pending_t = t
-            return BUY_JSON
-
-        if self.lines_seen >= FALLBACK_LINE_THRESHOLD:
-            self.pending_asset = asset
             self.pending_t = t
             return BUY_JSON
 
